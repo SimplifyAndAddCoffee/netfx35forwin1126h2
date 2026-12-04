@@ -1,0 +1,4 @@
+dc3af93af5c64dc115409437d31018baf2c3c46167806a599124bc905ae512f6  sxs/Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab
+b825461369a531e76f3dda84840ec457d5f8062afd84381dd40938f69a60305b  sxs/FoDMetadata_Client.cab
+39c9527d88477a738956dbce0b585438e863eff89697024fa368dfa7d27b1709  sxs/Microsoft-Windows-FodMetadataServicing-Desktop-CompDB-Package.cab
+2740089222b96ab1daff3dd7067c638bd1c010b0b81a41159490395cb4539470  sxs/Microsoft-Windows-FodMetadataServicing-Desktop-Metadata-Package.cab
