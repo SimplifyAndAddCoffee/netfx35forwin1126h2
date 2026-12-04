@@ -95,8 +95,11 @@ if not exist "Install-NetFx35.ps1" (
     exit /b 2
 )
 
-if not exist "sxs\Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab" (
-    echo [ERROR] Missing offline NetFx3 payload in "%CD%\sxs\"
+set "HAS_PAYLOAD=0"
+if exist "sxs\Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab" set "HAS_PAYLOAD=1"
+if exist "sxs\Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part01" set "HAS_PAYLOAD=1"
+if "%HAS_PAYLOAD%"=="0" (
+    echo [ERROR] Missing offline NetFx3 payload ^(.cab or .cab.part01^) in "%CD%\sxs\"
     popd
     exit /b 2
 )

@@ -69,25 +69,44 @@ $ErrorActionPreference = 'Stop'
 # ---------------------------------------------------------------------------
 $PrimaryCabName = 'Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab'
 
+$ExpectedPrimaryCabParts = [ordered]@{
+    'Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part01' = @{
+        Size   = 20000000
+        Sha256 = 'F7B4A73C75509FEF01B817EF01C2E111AE6B50C3644A405156FB03ECE2764C6D'
+    }
+    'Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part02' = @{
+        Size   = 20000000
+        Sha256 = 'D53FD924F9830972D50BDB32061E733A2FEE47770863873D1B354CA0F8107C16'
+    }
+    'Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part03' = @{
+        Size   = 20000000
+        Sha256 = '634E994F347EE475BEFAADB8D9CF1E999EA60FC49198C793F21EC4F4617AB4D3'
+    }
+    'Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part04' = @{
+        Size   = 11321276
+        Sha256 = 'AD421CEE51F2D2DA306D818324FC9A2B8A9DC7E4B951761A19CDC6D14AF42BC8'
+    }
+}
+
 $ExpectedPayloads = [ordered]@{
     'Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab' = @{
-        Size   = 71321276
-        Sha256 = 'DC3AF93AF5C64DC115409437D31018BAF2C3C46167806A599124BC905AE512F6'
+        Size     = 71321276
+        Sha256   = 'DC3AF93AF5C64DC115409437D31018BAF2C3C46167806A599124BC905AE512F6'
         Required = $true
     }
     'FoDMetadata_Client.cab' = @{
-        Size   = 510772
-        Sha256 = 'B825461369A531E76F3DDA84840EC457D5F8062AFD84381DD40938F69A60305B'
+        Size     = 510772
+        Sha256   = 'B825461369A531E76F3DDA84840EC457D5F8062AFD84381DD40938F69A60305B'
         Required = $true
     }
     'Microsoft-Windows-FodMetadataServicing-Desktop-CompDB-Package.cab' = @{
-        Size   = 190093
-        Sha256 = '39C9527D88477A738956DBCE0B585438E863EFF89697024FA368DFA7D27B1709'
+        Size     = 190093
+        Sha256   = '39C9527D88477A738956DBCE0B585438E863EFF89697024FA368DFA7D27B1709'
         Required = $false
     }
     'Microsoft-Windows-FodMetadataServicing-Desktop-Metadata-Package.cab' = @{
-        Size   = 461137
-        Sha256 = '2740089222B96AB1DAFF3DD7067C638BD1C010B0B81A41159490395CB4539470'
+        Size     = 461137
+        Sha256   = '2740089222B96AB1DAFF3DD7067C638BD1C010B0B81A41159490395CB4539470'
         Required = $false
     }
 }
@@ -342,6 +361,81 @@ function Test-PayloadIntegrity {
     return $allValid
 }
 
+function Initialize-OfflineSource {
+    param([Parameter(Mandatory)][string]$SourceSxsDirectory)
+
+    if (-not (Test-Path -LiteralPath $SourceSxsDirectory -PathType Container)) {
+        Write-Log -Level 'ERROR' -Message "Source directory not found: $SourceSxsDirectory"
+        return $null
+    }
+
+    $directCab = Join-Path $SourceSxsDirectory $PrimaryCabName
+    if (Test-Path -LiteralPath $directCab -PathType Leaf) {
+        return [PSCustomObject]@{
+            SourceDir   = $SourceSxsDirectory.TrimEnd('\')
+            IsTemporary = $false
+        }
+    }
+
+    Write-Log -Level 'STEP' -Message 'Detected split NetFx3 payload parts (.part01-.part04); verifying and reassembling offline...'
+
+    $partPaths = @()
+    foreach ($partName in $ExpectedPrimaryCabParts.Keys) {
+        $spec = $ExpectedPrimaryCabParts[$partName]
+        $partPath = Join-Path $SourceSxsDirectory $partName
+        if (-not (Test-Path -LiteralPath $partPath -PathType Leaf)) {
+            Write-Log -Level 'ERROR' -Message "Missing split payload part: $partName"
+            return $null
+        }
+        $info = Get-Item -LiteralPath $partPath
+        if ($info.Length -ne $spec.Size) {
+            Write-Log -Level 'ERROR' -Message ("Size mismatch for {0}: expected {1} bytes, got {2} bytes" -f $partName, $spec.Size, $info.Length)
+            return $null
+        }
+        $partHash = (Get-FileHash -LiteralPath $partPath -Algorithm SHA256).Hash.ToUpperInvariant()
+        if ($partHash -ne $spec.Sha256) {
+            Write-Log -Level 'ERROR' -Message ("SHA-256 mismatch for {0}`n  Expected: {1}`n  Actual  : {2}" -f $partName, $spec.Sha256, $partHash)
+            return $null
+        }
+        Write-Log -Level 'OK' -Message ("Verified split part {0} ({1:N0} bytes, SHA-256 OK)" -f $partName, $info.Length)
+        $partPaths += $partPath
+    }
+
+    $stagingDir = Join-Path $env:TEMP ("NetFx35-26H2-Sxs_{0}" -f ([Guid]::NewGuid().ToString('N')))
+    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+
+    # Copy supporting metadata CABs into the staging source directory
+    foreach ($fileName in $ExpectedPayloads.Keys) {
+        if ($fileName -eq $PrimaryCabName) { continue }
+        $srcMeta = Join-Path $SourceSxsDirectory $fileName
+        if (Test-Path -LiteralPath $srcMeta -PathType Leaf) {
+            Copy-Item -LiteralPath $srcMeta -Destination (Join-Path $stagingDir $fileName) -Force
+        }
+    }
+
+    # Stream-concatenate .part01..part04 into the reassembled CAB
+    $reassembledCab = Join-Path $stagingDir $PrimaryCabName
+    $outStream = [System.IO.File]::Create($reassembledCab)
+    try {
+        foreach ($p in $partPaths) {
+            $inStream = [System.IO.File]::OpenRead($p)
+            try {
+                $inStream.CopyTo($outStream)
+            } finally {
+                $inStream.Dispose()
+            }
+        }
+    } finally {
+        $outStream.Dispose()
+    }
+
+    Write-Log -Level 'OK' -Message "Reassembled $PrimaryCabName into temporary offline staging folder: $stagingDir"
+    return [PSCustomObject]@{
+        SourceDir   = $stagingDir.TrimEnd('\')
+        IsTemporary = $true
+    }
+}
+
 function Test-NetFx35RuntimeFiles {
     $expectedFiles = @(
         (Join-Path $env:SystemRoot 'Microsoft.NET\Framework\v2.0.50727\mscorwks.dll'),
@@ -364,13 +458,13 @@ function Test-NetFx35RuntimeFiles {
 # ===========================================================================
 # MAIN EXECUTION
 # ===========================================================================
+$TempStagingDir = $null
 try {
     Write-Log -Level 'STEP' -Message '=== Microsoft .NET Framework 3.5 Offline Standalone Installer (Windows 11 26H2 / 10.0.26300) ==='
     Write-Log -Level 'INFO' -Message "Installer Log : $LogPath"
     Write-Log -Level 'INFO' -Message "DISM Log      : $DismLogPath"
 
-    $sxsDir = (Join-Path $PSScriptRoot 'sxs').TrimEnd('\')
-    $primaryCabPath = Join-Path $sxsDir $PrimaryCabName
+    $repoSxsDir = (Join-Path $PSScriptRoot 'sxs').TrimEnd('\')
 
     # 1. Inspect target OS
     $os = Get-OsInfo
@@ -399,33 +493,9 @@ try {
         Write-Log -Level 'OK' -Message ("OS Build {0} is compatible with the Germanium 10.0.26100.1 NetFx3 FoD payload." -f $os.FullVersion)
     }
 
-    # 2. Verify payload integrity before doing anything
-    if (-not (Test-PayloadIntegrity -SxsDirectory $sxsDir)) {
-        Write-Log -Level 'ERROR' -Message 'Offline payload verification failed. Aborting installation.'
-        exit 13
-    }
-
-    # 3. Check current .NET 3.5 state
-    $regState = Get-NetFx35RegistryState
-    $rtFiles  = Test-NetFx35RuntimeFiles
-    $isAdmin  = Test-IsAdministrator
-
-    if ($VerifyOnly) {
-        Write-Log -Level 'STEP' -Message 'Running in -VerifyOnly mode (no system modifications will be made).'
-        Write-Log -Level 'INFO' -Message ("Registry NDP\v3.5 : Installed={0}, Version={1}, SP={2}" -f $regState.Installed, $regState.Version, $regState.SP)
-        Write-Log -Level 'INFO' -Message ("Runtime binaries  : AllPresent={0}" -f $rtFiles.AllPresent)
-        if ($isAdmin) {
-            $feat = Get-NetFx3FeatureState
-            Write-Log -Level 'INFO' -Message ("DISM NetFx3 state : {0}" -f $feat.State)
-        } else {
-            Write-Log -Level 'INFO' -Message 'DISM NetFx3 state : Skipped (run elevated to query DISM).'
-        }
-        Write-Log -Level 'OK' -Message 'Verification completed successfully.'
-        exit 0
-    }
-
-    # 4. Require Administrator privileges for installation
-    if (-not $isAdmin) {
+    # 2. Require Administrator privileges before staging if installing
+    $isAdmin = Test-IsAdministrator
+    if (-not $VerifyOnly -and -not $isAdmin) {
         if ($Quiet) {
             Write-Log -Level 'ERROR' -Message 'Administrator privileges are required in -Quiet mode. Re-run from an elevated shell.'
             exit 5
@@ -441,6 +511,41 @@ try {
         $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $elevProc = Start-Process -FilePath $psExe -ArgumentList $elevArgs -Verb RunAs -Wait -PassThru
         exit $elevProc.ExitCode
+    }
+
+    # 3. Prepare offline source (reassemble split parts if needed) and verify full CAB integrity
+    $staged = Initialize-OfflineSource -SourceSxsDirectory $repoSxsDir
+    if ($null -eq $staged) {
+        Write-Log -Level 'ERROR' -Message 'Failed to prepare offline source payload. Aborting.'
+        exit 13
+    }
+    if ($staged.IsTemporary) {
+        $TempStagingDir = $staged.SourceDir
+    }
+    $sxsDir = $staged.SourceDir
+    $primaryCabPath = Join-Path $sxsDir $PrimaryCabName
+
+    if (-not (Test-PayloadIntegrity -SxsDirectory $sxsDir)) {
+        Write-Log -Level 'ERROR' -Message 'Offline payload verification failed. Aborting installation.'
+        exit 13
+    }
+
+    # 4. Check current .NET 3.5 state
+    $regState = Get-NetFx35RegistryState
+    $rtFiles  = Test-NetFx35RuntimeFiles
+
+    if ($VerifyOnly) {
+        Write-Log -Level 'STEP' -Message 'Running in -VerifyOnly mode (no system modifications will be made).'
+        Write-Log -Level 'INFO' -Message ("Registry NDP\v3.5 : Installed={0}, Version={1}, SP={2}" -f $regState.Installed, $regState.Version, $regState.SP)
+        Write-Log -Level 'INFO' -Message ("Runtime binaries  : AllPresent={0}" -f $rtFiles.AllPresent)
+        if ($isAdmin) {
+            $feat = Get-NetFx3FeatureState
+            Write-Log -Level 'INFO' -Message ("DISM NetFx3 state : {0}" -f $feat.State)
+        } else {
+            Write-Log -Level 'INFO' -Message 'DISM NetFx3 state : Skipped (run elevated to query DISM).'
+        }
+        Write-Log -Level 'OK' -Message 'Verification completed successfully.'
+        exit 0
     }
 
     # 5. Pre-flight check: Is NetFx3 already installed and enabled?
@@ -614,4 +719,9 @@ try {
     Write-Log -Level 'ERROR' -Message ("Unhandled error: {0}" -f $_.Exception.Message)
     Write-Log -Level 'ERROR' -Message ("Stack trace: {0}" -f $_.ScriptStackTrace)
     exit 1
+} finally {
+    if ($TempStagingDir -and (Test-Path -LiteralPath $TempStagingDir)) {
+        Remove-Item -LiteralPath $TempStagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
+

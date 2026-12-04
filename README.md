@@ -25,18 +25,25 @@ It bundles all official Microsoft-signed Feature on Demand (FoD) payloads and me
 
 ## Contents
 
+All files are strictly under **20 MB** (below GitHub's 25 MB web upload limit). At runtime, `Install-NetFx35.ps1` verifies every `.part01`–`.part04` SHA-256 hash, reassembles the full Microsoft-signed CAB in `%TEMP%`, verifies the reassembled CAB's SHA-256 and Authenticode signature, runs DISM offline, and cleans up the temporary folder automatically.
+
 ```text
 netfx35for26h2/
 ├── Install-NetFx35.bat                  # Interactive / CLI bootstrapper (handles UAC, WOW64 x64, ExecutionPolicy)
-├── Install-NetFx35.ps1                  # Offline verification & 3-stage DISM installation engine
-├── SHA256SUMS.txt                       # SHA-256 checksums for all bundled CAB payloads
+├── Install-NetFx35.ps1                  # Offline verification, part reassembly & 3-stage DISM engine
+├── SHA256SUMS.txt                       # SHA-256 checksums for all bundled payload parts & metadata CABs
 ├── README.md                            # This file
 └── sxs/
-    ├── Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab  (71.3 MB, Microsoft-signed)
-    ├── FoDMetadata_Client.cab                                                   (511 KB, Microsoft-signed)
-    ├── Microsoft-Windows-FodMetadataServicing-Desktop-CompDB-Package.cab        (190 KB, Microsoft-signed)
-    └── Microsoft-Windows-FodMetadataServicing-Desktop-Metadata-Package.cab      (461 KB, Microsoft-signed)
+    ├── Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part01  (20.0 MB)
+    ├── Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part02  (20.0 MB)
+    ├── Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part03  (20.0 MB)
+    ├── Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part04  (11.3 MB)
+    ├── FoDMetadata_Client.cab                                                         (511 KB)
+    ├── Microsoft-Windows-FodMetadataServicing-Desktop-CompDB-Package.cab              (190 KB)
+    └── Microsoft-Windows-FodMetadataServicing-Desktop-Metadata-Package.cab            (461 KB)
 ```
+
+*(If you ever want the single reassembled `.cab` manually, run `copy /b sxs\Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part* sxs\Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab` on Windows or `cat sxs/*.cab.part* > sxs/Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab` on Linux/macOS — the installer also detects and uses the single `.cab` directly if present.)*
 
 ---
 
