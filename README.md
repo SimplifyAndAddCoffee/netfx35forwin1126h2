@@ -29,10 +29,14 @@ All files are strictly under **20 MB** (below GitHub's 25 MB web upload limit). 
 
 ```text
 netfx35for26h2/
-├── Install-NetFx35.bat                  # Interactive / CLI bootstrapper (handles UAC, WOW64 x64, ExecutionPolicy)
+├── Install-NetFx35.bat                  # Interactive / CLI / PDQ Install Step bootstrapper
 ├── Install-NetFx35.ps1                  # Offline verification, part reassembly & 3-stage DISM engine
 ├── SHA256SUMS.txt                       # SHA-256 checksums for all bundled payload parts & metadata CABs
 ├── README.md                            # This file
+├── pdq/
+│   ├── PDQ-CommandStep.bat              # Turnkey PDQ Deploy Command Step script (UNC or attached files)
+│   ├── PDQ-PowerShellStep.ps1           # Turnkey PDQ Deploy PowerShell Step script (UNC or attached files)
+│   └── README-PDQ.md                    # Step-by-step PDQ Deploy setup guide
 └── sxs/
     ├── Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part01  (20.0 MB)
     ├── Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab.part02  (20.0 MB)
@@ -58,11 +62,20 @@ Double-click **`Install-NetFx35.bat`**. It will:
 3. Install `.NET Framework 3.5` completely offline (zero network access).
 4. Verify the Windows feature state, registry (`HKLM\SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5`), and core 32-bit/64-bit runtime binaries.
 
+### PDQ Deploy (Install, Command, or PowerShell Step)
+See [`pdq/README-PDQ.md`](pdq/README-PDQ.md) for full configuration details:
+- **Install Step (Recommended)**: Point **Install File** to `Install-NetFx35.bat`, **check "Include Entire Directory"**, and set **Success Codes** to `0,3010`. PDQ unattended mode (no pause, no UAC, full console output) is auto-detected.
+- **Command Step**: Use `pdq\PDQ-CommandStep.bat` or call `Install-NetFx35.bat /pdq /norestart /source:"\\YourServer\PDQRepo\netfx35for26h2"`.
+- **PowerShell Step**: Use `pdq\PDQ-PowerShellStep.ps1` with `$SourceDir` configured or `sxs\*` attached.
+
 ### Command Line / Unattended Deployment
 
 ```cmd
 :: Silent installation (run from an elevated prompt / deployment tool)
 Install-NetFx35.bat /quiet /norestart
+
+:: Unattended PDQ/deployment run with full console output and explicit UNC source
+Install-NetFx35.bat /pdq /norestart /source:"\\YourServer\PDQRepo\netfx35for26h2"
 
 :: Verify payload integrity and current NetFx3 status without making changes
 Install-NetFx35.bat /verify
@@ -71,14 +84,16 @@ Install-NetFx35.bat /verify
 Install-NetFx35.bat /wcf
 
 :: Direct PowerShell invocation
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-NetFx35.ps1 -Quiet -NoRestart
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-NetFx35.ps1 -NonInteractive -NoRestart
 ```
 
 ### Supported Switches
 
 | Batch Switch | PowerShell Parameter | Description |
 | :--- | :--- | :--- |
-| `/q`, `/quiet` | `-Quiet` | Silent/unattended mode (requires pre-elevated shell; no pauses or UAC prompts) |
+| `/q`, `/quiet` | `-Quiet` | Silent unattended mode (errors only; requires pre-elevated shell; no pauses or UAC) |
+| `/pdq`, `/unattended` | `-NonInteractive` | Unattended mode with full stdout progress (auto-detected under PDQ Deploy / Session 0) |
+| `/source:"<path>"` | `-SourceDir "<path>"` | Explicit path to package root or `sxs` folder (local or UNC; also honors `NETFX35_SOURCE`) |
 | `/norestart` | `-NoRestart` | Never reboot automatically (returns exit code `3010` if a restart is needed) |
 | `/verify` | `-VerifyOnly` | Validate OS, SHA-256 hashes, Authenticode signature, and current `.NET 3.5` state only |
 | `/wcf` | `-EnableWcfActivation` | Also enable `WCF-HTTP-Activation` and `WCF-NonHTTP-Activation` offline |

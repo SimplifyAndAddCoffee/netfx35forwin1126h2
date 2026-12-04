@@ -53,16 +53,22 @@
 [CmdletBinding()]
 param(
     [switch]$Quiet,
+    [switch]$NonInteractive,
     [switch]$NoRestart,
     [switch]$VerifyOnly,
     [switch]$Force,
     [switch]$EnableWcfActivation,
     [switch]$SkipSignatureCheck,
+    [string]$SourceDir,
     [string]$LogPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Detect PDQ Deploy / non-interactive service context (Session 0)
+$IsPdqRunner = (($PSScriptRoot -match 'AdminArsenal\\PDQDeployRunner') -or ((Get-Location).Path -match 'AdminArsenal\\PDQDeployRunner'))
+$IsNonInteractive = $NonInteractive.IsPresent -or $Quiet.IsPresent -or $IsPdqRunner -or (-not [Environment]::UserInteractive)
 
 # ---------------------------------------------------------------------------
 # Constants: Official Microsoft-signed Germanium (26100.1 / 26200 / 26300) CABs
@@ -119,11 +125,13 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     if (Test-Path -LiteralPath $sysnativePs) {
         $relaunchArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
         if ($Quiet)               { $relaunchArgs += '-Quiet' }
+        if ($NonInteractive)      { $relaunchArgs += '-NonInteractive' }
         if ($NoRestart)           { $relaunchArgs += '-NoRestart' }
         if ($VerifyOnly)          { $relaunchArgs += '-VerifyOnly' }
         if ($Force)               { $relaunchArgs += '-Force' }
         if ($EnableWcfActivation) { $relaunchArgs += '-EnableWcfActivation' }
         if ($SkipSignatureCheck)  { $relaunchArgs += '-SkipSignatureCheck' }
+        if ($SourceDir)           { $relaunchArgs += @('-SourceDir', "`"$SourceDir`"") }
         if ($LogPath)             { $relaunchArgs += @('-LogPath', "`"$LogPath`"") }
 
         $proc = Start-Process -FilePath $sysnativePs -ArgumentList $relaunchArgs -Wait -NoNewWindow -PassThru
@@ -156,14 +164,22 @@ function Write-Log {
         # Best effort if log location is read-only
     }
     if (-not $Quiet -or $Level -eq 'ERROR') {
-        $color = switch ($Level) {
-            'OK'    { 'Green' }
-            'WARN'  { 'Yellow' }
-            'ERROR' { 'Red' }
-            'STEP'  { 'Cyan' }
-            default { 'Gray' }
+        if ($IsNonInteractive) {
+            try {
+                [Console]::WriteLine($line)
+            } catch {
+                Write-Host $line
+            }
+        } else {
+            $color = switch ($Level) {
+                'OK'    { 'Green' }
+                'WARN'  { 'Yellow' }
+                'ERROR' { 'Red' }
+                'STEP'  { 'Cyan' }
+                default { 'Gray' }
+            }
+            Write-Host $line -ForegroundColor $color
         }
-        Write-Host $line -ForegroundColor $color
     }
 }
 
@@ -249,7 +265,11 @@ function Invoke-Dism {
             if ($trimmed -notmatch '^\[=*.*%.*\]$') {
                 Add-Content -LiteralPath $LogPath -Value ("  [DISM] $trimmed") -Encoding UTF8 -ErrorAction SilentlyContinue
                 if (-not $Quiet) {
-                    Write-Host "  $trimmed" -ForegroundColor DarkGray
+                    if ($IsNonInteractive) {
+                        try { [Console]::WriteLine("  $trimmed") } catch { Write-Host "  $trimmed" }
+                    } else {
+                        Write-Host "  $trimmed" -ForegroundColor DarkGray
+                    }
                 }
             }
         }
@@ -361,23 +381,90 @@ function Test-PayloadIntegrity {
     return $allValid
 }
 
+function Resolve-PayloadDirectory {
+    param([string]$ExplicitSourceDir)
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $roots = @()
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitSourceDir)) { $roots += $ExplicitSourceDir.Trim().Trim('"').TrimEnd('\') }
+    if (-not [string]::IsNullOrWhiteSpace($env:NETFX35_SOURCE)) { $roots += $env:NETFX35_SOURCE.Trim().Trim('"').TrimEnd('\') }
+    if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) { $roots += $PSScriptRoot.TrimEnd('\') }
+    $cwd = (Get-Location).Path.TrimEnd('\')
+    if (-not [string]::IsNullOrWhiteSpace($cwd)) { $roots += $cwd }
+
+    foreach ($r in $roots) {
+        if (-not $candidates.Contains((Join-Path $r 'sxs'))) { $candidates.Add((Join-Path $r 'sxs')) }
+        if (-not $candidates.Contains($r))                    { $candidates.Add($r) }
+    }
+
+    $firstPartName = ($ExpectedPrimaryCabParts.Keys | Select-Object -First 1)
+    foreach ($dir in $candidates) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $hasCab   = Test-Path -LiteralPath (Join-Path $dir $PrimaryCabName) -PathType Leaf
+        $hasPart1 = Test-Path -LiteralPath (Join-Path $dir $firstPartName) -PathType Leaf
+        if ($hasCab -or $hasPart1) {
+            return $dir.TrimEnd('\')
+        }
+    }
+
+    Write-Log -Level 'ERROR' -Message 'Could not locate NetFx3 offline payload (.cab or .cab.part01) in any searched directory:'
+    foreach ($dir in $candidates) {
+        Write-Log -Level 'ERROR' -Message "  - $dir"
+    }
+    return $null
+}
+
+function Get-LocalStagingRoot {
+    param([bool]$Elevated)
+    # Prefer C:\Windows\Temp when elevated: local, space-free, and always readable by TrustedInstaller (TiWorker.exe)
+    if ($Elevated) {
+        $winTemp = Join-Path $env:SystemRoot 'Temp'
+        if (Test-Path -LiteralPath $winTemp -PathType Container) {
+            return $winTemp
+        }
+    }
+    return $env:TEMP
+}
+
 function Initialize-OfflineSource {
-    param([Parameter(Mandatory)][string]$SourceSxsDirectory)
+    param(
+        [Parameter(Mandatory)][string]$SourceSxsDirectory,
+        [bool]$Elevated = $false
+    )
 
     if (-not (Test-Path -LiteralPath $SourceSxsDirectory -PathType Container)) {
         Write-Log -Level 'ERROR' -Message "Source directory not found: $SourceSxsDirectory"
         return $null
     }
 
+    $isUncPath = $SourceSxsDirectory.StartsWith('\\')
     $directCab = Join-Path $SourceSxsDirectory $PrimaryCabName
+    $stagingBase = Get-LocalStagingRoot -Elevated:$Elevated
+
     if (Test-Path -LiteralPath $directCab -PathType Leaf) {
+        if (-not $isUncPath) {
+            return [PSCustomObject]@{
+                SourceDir   = $SourceSxsDirectory.TrimEnd('\')
+                IsTemporary = $false
+            }
+        }
+        # Copy UNC payloads locally so TiWorker.exe (SYSTEM/TrustedInstaller) never hits SMB Access Denied
+        $stagingDir = Join-Path $stagingBase ("NetFx35-26H2-Sxs_{0}" -f ([Guid]::NewGuid().ToString('N')))
+        New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+        Write-Log -Level 'STEP' -Message "Staging UNC payloads locally for TrustedInstaller access: $stagingDir"
+        foreach ($fileName in $ExpectedPayloads.Keys) {
+            $srcFile = Join-Path $SourceSxsDirectory $fileName
+            if (Test-Path -LiteralPath $srcFile -PathType Leaf) {
+                Copy-Item -LiteralPath $srcFile -Destination (Join-Path $stagingDir $fileName) -Force
+            }
+        }
         return [PSCustomObject]@{
-            SourceDir   = $SourceSxsDirectory.TrimEnd('\')
-            IsTemporary = $false
+            SourceDir   = $stagingDir.TrimEnd('\')
+            IsTemporary = $true
         }
     }
 
-    Write-Log -Level 'STEP' -Message 'Detected split NetFx3 payload parts (.part01-.part04); verifying and reassembling offline...'
+    Write-Log -Level 'STEP' -Message "Detected split NetFx3 payload parts (.part01-.part04) in '$SourceSxsDirectory'; verifying and reassembling offline..."
 
     $partPaths = @()
     foreach ($partName in $ExpectedPrimaryCabParts.Keys) {
@@ -401,7 +488,7 @@ function Initialize-OfflineSource {
         $partPaths += $partPath
     }
 
-    $stagingDir = Join-Path $env:TEMP ("NetFx35-26H2-Sxs_{0}" -f ([Guid]::NewGuid().ToString('N')))
+    $stagingDir = Join-Path $stagingBase ("NetFx35-26H2-Sxs_{0}" -f ([Guid]::NewGuid().ToString('N')))
     New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 
     # Copy supporting metadata CABs into the staging source directory
@@ -429,7 +516,7 @@ function Initialize-OfflineSource {
         $outStream.Dispose()
     }
 
-    Write-Log -Level 'OK' -Message "Reassembled $PrimaryCabName into temporary offline staging folder: $stagingDir"
+    Write-Log -Level 'OK' -Message "Reassembled $PrimaryCabName into local offline staging folder: $stagingDir"
     return [PSCustomObject]@{
         SourceDir   = $stagingDir.TrimEnd('\')
         IsTemporary = $true
@@ -463,8 +550,11 @@ try {
     Write-Log -Level 'STEP' -Message '=== Microsoft .NET Framework 3.5 Offline Standalone Installer (Windows 11 26H2 / 10.0.26300) ==='
     Write-Log -Level 'INFO' -Message "Installer Log : $LogPath"
     Write-Log -Level 'INFO' -Message "DISM Log      : $DismLogPath"
-
-    $repoSxsDir = (Join-Path $PSScriptRoot 'sxs').TrimEnd('\')
+    if ($IsPdqRunner) {
+        Write-Log -Level 'INFO' -Message 'Execution Mode: PDQ Deploy (non-interactive unattended)'
+    } elseif ($IsNonInteractive) {
+        Write-Log -Level 'INFO' -Message 'Execution Mode: Non-interactive unattended'
+    }
 
     # 1. Inspect target OS
     $os = Get-OsInfo
@@ -496,8 +586,8 @@ try {
     # 2. Require Administrator privileges before staging if installing
     $isAdmin = Test-IsAdministrator
     if (-not $VerifyOnly -and -not $isAdmin) {
-        if ($Quiet) {
-            Write-Log -Level 'ERROR' -Message 'Administrator privileges are required in -Quiet mode. Re-run from an elevated shell.'
+        if ($IsNonInteractive) {
+            Write-Log -Level 'ERROR' -Message 'Administrator privileges are required in unattended/PDQ mode. Configure deployment to run as Local System or an Administrator Deploy User.'
             exit 5
         }
         Write-Log -Level 'WARN' -Message 'Not running as Administrator. Requesting UAC elevation...'
@@ -506,6 +596,7 @@ try {
         if ($Force)               { $elevArgs += '-Force' }
         if ($EnableWcfActivation) { $elevArgs += '-EnableWcfActivation' }
         if ($SkipSignatureCheck)  { $elevArgs += '-SkipSignatureCheck' }
+        if ($SourceDir)           { $elevArgs += @('-SourceDir', "`"$SourceDir`"") }
         $elevArgs += @('-LogPath', "`"$LogPath`"")
 
         $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -513,8 +604,15 @@ try {
         exit $elevProc.ExitCode
     }
 
-    # 3. Prepare offline source (reassemble split parts if needed) and verify full CAB integrity
-    $staged = Initialize-OfflineSource -SourceSxsDirectory $repoSxsDir
+    # 3. Locate and prepare offline source (supports SourceDir, sxs subfolder, or flat PDQ exec folder)
+    $repoSxsDir = Resolve-PayloadDirectory -ExplicitSourceDir $SourceDir
+    if ([string]::IsNullOrWhiteSpace($repoSxsDir)) {
+        Write-Log -Level 'ERROR' -Message 'Offline source payload directory could not be resolved. In PDQ Deploy, check "Include Entire Directory" on your Install Step or pass -SourceDir.'
+        exit 2
+    }
+    Write-Log -Level 'INFO' -Message "Payload Source: $repoSxsDir"
+
+    $staged = Initialize-OfflineSource -SourceSxsDirectory $repoSxsDir -Elevated:$isAdmin
     if ($null -eq $staged) {
         Write-Log -Level 'ERROR' -Message 'Failed to prepare offline source payload. Aborting.'
         exit 13
