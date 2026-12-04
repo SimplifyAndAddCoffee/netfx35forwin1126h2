@@ -1,23 +1,5 @@
 # Deploying with PDQ Deploy
 
-## Why the Original Error Happened
-
-```text
-[ERROR] Missing Install-NetFx35.ps1 in "C:\WINDOWS\AdminArsenal\PDQDeployRunner\service-1\exec"
-```
-
-When PDQ Deploy runs an **Install Step** or **Command Step**, it copies only the configured file(s) into `C:\WINDOWS\AdminArsenal\PDQDeployRunner\service-1\exec\` on the target machine:
-
-- On an **Install Step**, if **"Include Entire Directory"** is unchecked, PDQ copies **only** `Install-NetFx35.bat` into `...\exec\` — leaving `Install-NetFx35.ps1` and `sxs\*` behind on the server.
-- On a **Command Step**, PDQ writes the script into `...\exec\user.cmd`, where neither `Install-NetFx35.ps1` nor `sxs\*` exist unless attached or referenced via `/source:`.
-
-Both [Install-NetFx35.bat](../Install-NetFx35.bat) and [Install-NetFx35.ps1](../Install-NetFx35.ps1) are now hardened for PDQ Deploy:
-- Auto-detect `AdminArsenal\PDQDeployRunner` and Session 0 (never hang on `pause`, never trigger UAC).
-- Support `/source:"\\server\share\netfx35for26h2"` (and `NETFX35_SOURCE`).
-- Discover payloads in both `sxs\` **and** flat `...\exec\` (in case files were attached flat).
-- Stage/reassemble payloads locally into `C:\Windows\Temp` before calling `dism.exe` so `TiWorker.exe` (`TrustedInstaller`) never fails with SMB permission errors on UNC shares.
-- Include a built-in zero-dependency batch fallback in `Install-NetFx35.bat` if `Install-NetFx35.ps1` was omitted while `sxs` files are present.
-
 ---
 
 ## Option 1: PDQ Deploy Install Step (Recommended)
