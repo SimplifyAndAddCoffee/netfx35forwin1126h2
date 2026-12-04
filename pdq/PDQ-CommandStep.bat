@@ -24,8 +24,11 @@ set "SOURCE_DIR="
 
 if not "%~1"=="" set "SOURCE_DIR=%~1"
 if defined NETFX35_SOURCE if not defined SOURCE_DIR set "SOURCE_DIR=%NETFX35_SOURCE%"
-if defined SOURCE_DIR set "SOURCE_DIR=%SOURCE_DIR:"=%"
-if defined SOURCE_DIR if "%SOURCE_DIR:~-1%"=="\" set "SOURCE_DIR=%SOURCE_DIR:~0,-1%"
+if not defined SOURCE_DIR goto :source_norm_done
+set "SOURCE_DIR=%SOURCE_DIR:"=%"
+if not defined SOURCE_DIR goto :source_norm_done
+if "%SOURCE_DIR:~-1%"=="\" set "SOURCE_DIR=%SOURCE_DIR:~0,-1%"
+:source_norm_done
 
 set "PRIMARY_CAB=Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd64~~.cab"
 set "PRIMARY_PART1=%PRIMARY_CAB%.part01"
