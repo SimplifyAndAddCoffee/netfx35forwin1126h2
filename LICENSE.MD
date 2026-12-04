@@ -1,6 +1,6 @@
 VibeCoded AI-Slop License v1.0
 
-Copyright (c) [YEAR] [AUTHOR]
+Copyright (c) lol
 
 This software, source code, documentation, configuration, generated artifacts,
 and whatever else happened to end up in this repository (collectively, the
