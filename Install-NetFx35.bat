@@ -21,13 +21,15 @@ set "PRIMARY_CAB=Microsoft-Windows-NetFx3-OnDemand-Package~31bf3856ad364e35~amd6
 set "PRIMARY_PART1=%PRIMARY_CAB%.part01"
 
 :: Auto-detect PDQ Deploy Runner and Session 0 / non-interactive service contexts
-set "ENV_PROBE=%~dp0|%CD%"
+set "ENV_PROBE=%~dp0;%CD%"
 if /i not "%ENV_PROBE:PDQDeployRunner=%"=="%ENV_PROBE%" set "IS_PDQ=1"
 if /i not "%ENV_PROBE:AdminArsenal=%"=="%ENV_PROBE%" set "IS_PDQ=1"
 if "%IS_PDQ%"=="1" set "NONINTERACTIVE=1"
 if not defined SESSIONNAME set "NONINTERACTIVE=1"
-if /i "%SESSIONNAME%"=="Services" set "NONINTERACTIVE=1"
+if defined SESSIONNAME if /i "%SESSIONNAME%"=="Services" set "NONINTERACTIVE=1"
+if not defined USERNAME goto :after_user_check
 if "%USERNAME:~-1%"=="$" set "NONINTERACTIVE=1"
+:after_user_check
 
 :: Preserve caller working directory and script directory (without trailing slash)
 set "CALLER_DIR=%CD%"
@@ -37,6 +39,11 @@ if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 :parse_args
 if "%~1"=="" goto :args_done
 set "ARG=%~1"
+set "ARG=%ARG:"=%"
+if "%ARG%"=="" (
+    shift
+    goto :parse_args
+)
 if /i "%ARG%"=="/q"           goto :arg_quiet
 if /i "%ARG%"=="/quiet"       goto :arg_quiet
 if /i "%ARG%"=="-q"           goto :arg_quiet
@@ -129,7 +136,7 @@ echo Options:
 echo   /q, /quiet           Silent unattended install ^(errors only, no pause/UAC^)
 echo   /pdq, /unattended    Unattended install with full console logging ^(auto-enabled in PDQ^)
 echo   /norestart           Do not restart automatically ^(returns 3010 if reboot needed^)
-echo   /source:"<path>"     Path to package root or sxs folder ^(local or UNC share^)
+echo   /source:"PATH"       Path to package root or sxs folder ^(local or UNC share^)
 echo   /verify              Verify OS compatibility, SHA-256 hashes, and NetFx3 status only
 echo   /wcf                 Also enable WCF-HTTP-Activation and WCF-NonHTTP-Activation offline
 echo   /force               Override OS build range check
@@ -143,8 +150,11 @@ echo.
 exit /b 0
 
 :args_done
-if defined SOURCE_DIR set "SOURCE_DIR=%SOURCE_DIR:"=%"
-if defined SOURCE_DIR if "%SOURCE_DIR:~-1%"=="\" set "SOURCE_DIR=%SOURCE_DIR:~0,-1%"
+if not defined SOURCE_DIR goto :source_norm_done
+set "SOURCE_DIR=%SOURCE_DIR:"=%"
+if not defined SOURCE_DIR goto :source_norm_done
+if "%SOURCE_DIR:~-1%"=="\" set "SOURCE_DIR=%SOURCE_DIR:~0,-1%"
+:source_norm_done
 
 if "%NONINTERACTIVE%"=="1" set "PS_ARGS=%PS_ARGS% -NonInteractive"
 
